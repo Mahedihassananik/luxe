@@ -117,6 +117,36 @@ const storage=multer.diskStorage({destination:(req,file,cb)=>cb(null,UPLOADS_DIR
 const upload=multer({storage,limits:{fileSize:5*1024*1024,files:12},fileFilter:(req,file,cb)=>{/^image\/(jpeg|png|webp|gif)$/.test(file.mimetype)?cb(null,true):cb(new Error('Images only'));}});
 const productUpload=upload.fields([{name:'images',maxCount:10}]);
 
+/* ═══ v29: Ensure admin exists with env credentials ═══ */
+function ensureAdmin(db){
+ const adminEmail = String(process.env.ADMIN_EMAIL || 'admin@shop.com').trim().toLowerCase();
+ const adminPass  = String(process.env.ADMIN_PASSWORD || 'admin123');
+ const adminName  = process.env.ADMIN_NAME || 'Admin';
+ let admin = db.users.find(u => u.role === 'admin');
+ let changed = false;
+ if(!admin){
+  admin = {
+   id: 1, name: adminName, email: adminEmail,
+   password: bcrypt.hashSync(adminPass, 10),
+   role: 'admin', email_verified: true,
+   created_at: new Date().toISOString()
+  };
+  db.users.unshift(admin);
+  changed = true;
+  console.log('✅ Admin user created:', adminEmail);
+ } else {
+  const emailMismatch = admin.email.toLowerCase() !== adminEmail;
+  const passMismatch  = !bcrypt.compareSync(adminPass, admin.password);
+  if(emailMismatch || passMismatch){
+   admin.email = adminEmail;
+   admin.password = bcrypt.hashSync(adminPass, 10);
+   admin.role = 'admin';
+   changed = true;
+   console.log('✅ Admin credentials synced from env →', adminEmail);
+  }
+ }
+ return changed;
+}
 function getUser(req){const t=req.headers.authorization?.split(' ')[1];if(!t)return null;try{const d=jwt.verify(t,SECRET);return getDB().users.find(u=>u.id===d.id)||null;}catch{return null;}}
 
 function calcDelivery(db,sub,disc,area){
@@ -128,7 +158,7 @@ function calcDelivery(db,sub,disc,area){
  return (sub-disc)>=th?0:(area==='outside'?out:dh);
 }
 
-app.get('/api/health',(req,res)=>{const c=mailCfg(getDB());res.json({ok:true,version:'27.0.0',email_configured:c.configured,email_provider:c.provider,ts:Date.now()});});
+app.get('/api/health',(req,res)=>{const c=mailCfg(getDB());res.json({ok:true,version:'29.0.0',email_configured:c.configured,email_provider:c.provider,ts:Date.now()});});
 app.get('/api/settings',(req,res)=>res.json(pubSettings(getDB().settings)));
 app.get('/api/auth/smtp-status',(req,res)=>{const c=mailCfg(getDB());res.json({configured:c.configured,provider:c.provider});});
 app.get('/api/products',(req,res)=>{const db=getDB();res.json(db.products.map(p=>{const rv=db.reviews.filter(r=>r.product_id===p.id);const avg=rv.length?rv.reduce((s,r)=>s+Number(r.rating),0)/rv.length:0;return {...p,images:Array.isArray(p.images)?p.images:(p.image?[p.image]:[]),avg_rating:Number(avg.toFixed(1)),review_count:rv.length};}));});
@@ -281,10 +311,40 @@ app.get('/api/auth/me',(req,res)=>{const u=getUser(req);if(!u)return res.status(
 app.get('/api/my-orders',(req,res)=>{const u=getUser(req);if(!u)return res.status(401).json({error:'Unauthorized'});res.json(getDB().orders.filter(o=>o.user_id===u.id).slice().reverse());});
 
 const authAdmin=(req,res,next)=>{const u=getUser(req);if(!u||u.role!=='admin')return res.status(401).json({error:'Unauthorized'});next();};
+app.get('/api/admin/diag',(req,res)=>{
+ const db = getDB();
+ const admin = db.users.find(u => u.role === 'admin');
+ res.json({
+  hasAdmin: !!admin,
+  adminEmail: admin ? admin.email : null,
+  adminEmailEnv: process.env.ADMIN_EMAIL || null,
+  adminPasswordEnvSet: !!process.env.ADMIN_PASSWORD,
+  adminPasswordEnvLength: process.env.ADMIN_PASSWORD ? String(process.env.ADMIN_PASSWORD).length : 0,
+  totalUsers: db.users.length,
+  adminCount: db.users.filter(u => u.role === 'admin').length,
+  version: '29.0.0'
+ });
+});
 app.post('/api/admin/login',(req,res)=>{
- const db=getDB(),email=String(req.body.email||'').trim().toLowerCase(),password=String(req.body.password||''),u=db.users.find(x=>x.email.toLowerCase()===email&&x.role==='admin');
- if(u&&bcrypt.compareSync(password,u.password))res.json({token:jwt.sign({id:u.id,role:'admin'},SECRET,{expiresIn:'1d'})});
- else res.status(401).json({error:'Invalid email or password'});
+ const db = getDB();
+ ensureAdmin(db); saveDB(db);
+ const email = String(req.body.email || '').trim().toLowerCase();
+ const password = String(req.body.password || '');
+ const admin = db.users.find(u => u.role === 'admin');
+ if(!admin){
+  console.log('⚠️ Admin login: no admin in DB');
+  return res.status(401).json({error:'No admin configured'});
+ }
+ if(admin.email.toLowerCase() !== email){
+  console.log('⚠️ Admin login: email mismatch', email, 'vs', admin.email);
+  return res.status(401).json({error:'Invalid email or password'});
+ }
+ if(!bcrypt.compareSync(password, admin.password)){
+  console.log('⚠️ Admin login: password mismatch');
+  return res.status(401).json({error:'Invalid email or password'});
+ }
+ console.log('✅ Admin login success:', email);
+ res.json({token: jwt.sign({id: admin.id, role: 'admin'}, SECRET, {expiresIn: '1d'})});
 });
 app.get('/api/admin/stats',authAdmin,(req,res)=>{
  const db=getDB(),vo=db.orders.filter(o=>o.status!=='cancelled'),cfg=mailCfg(db);
@@ -416,4 +476,12 @@ app.post('/api/admin/test-email',authAdmin,async(req,res)=>{
 app.use((err,req,res,next)=>{if(err instanceof multer.MulterError)return res.status(400).json({error:err.message});if(err&&err.message&&err.message.includes('Images only'))return res.status(400).json({error:err.message});console.error(err);res.status(500).json({error:err.message||'Server error'});});
 
 const PORT=process.env.PORT||3000;
-app.listen(PORT,'0.0.0.0',()=>{const c=mailCfg(getDB());console.log(`LuxeStore v27 running on port ${PORT} | mail=${c.provider||'none'}`);});
+app.listen(PORT,'0.0.0.0',()=>{
+ const db = getDB();
+ ensureAdmin(db); saveDB(db);
+ const c = mailCfg(db);
+ const admin = db.users.find(u => u.role === 'admin');
+ console.log(`LuxeStore v29 running on port ${PORT}`);
+ console.log(`Mail provider: ${c.provider || 'none'}`);
+ console.log(`Admin email: ${admin ? admin.email : '(none)'} | Users: ${db.users.length}`);
+});

@@ -21,7 +21,33 @@ async function api(url,m='GET',body=null,form=false){
  if(r.status===401){logout();throw new Error('Unauthorized');}
  const d=await r.json().catch(()=>({}));if(!r.ok)throw new Error(d.error||'Error');return d;
 }
-async function adminLogin(){try{const r=await fetch('/api/admin/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({email:$e('a-email').value.trim(),password:$e('a-pass').value})});const d=await r.json();if(r.ok&&d.token){localStorage.setItem('adminToken',d.token);location.reload();}else await alertErr('Login Failed',d.error||'Invalid');}catch{await alertErr('Error','Connection failed');}}
+async function adminLogin(){
+ const emailEl = $e('a-email'), passEl = $e('a-pass');
+ if(!emailEl || !passEl) return;
+ const email = emailEl.value.trim().toLowerCase();
+ const password = passEl.value;
+ if(!email || !password) return await alertErr('Missing', 'Enter email and password');
+ try{
+  const r = await fetch('/api/admin/login', {
+   method: 'POST',
+   headers: { 'Content-Type': 'application/json' },
+   body: JSON.stringify({ email, password })
+  });
+  const d = await r.json().catch(() => ({}));
+  if(r.ok && d.token){
+   localStorage.setItem('adminToken', d.token);
+   location.reload();
+  } else {
+   let msg = d.error || 'Invalid credentials';
+   if(r.status === 401 && msg === 'Invalid email or password'){
+    msg = 'Invalid email or password.\n\nDefault: admin@shop.com / admin123\n\nIf you set ADMIN_EMAIL & ADMIN_PASSWORD env vars on Render, make sure the service restarted after saving them.';
+   }
+   await alertErr('Login Failed', msg);
+  }
+ } catch(e){
+  await alertErr('Connection Error', 'Cannot reach server. Check your internet.');
+ }
+}
 const logout=()=>{localStorage.removeItem('adminToken');location.reload();};
 async function showDashboard(){
  $e('loginScreen').style.display='none';$e('dashboard').style.display='block';

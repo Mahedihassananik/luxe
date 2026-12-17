@@ -1,0 +1,4 @@
+nohup: ignoring input
+npm notice run luxe-store@27.0.0 start
+npm notice run node server.js
+LuxeStore v27 running on port 3000 | mail=brevo
