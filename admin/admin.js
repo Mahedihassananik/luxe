@@ -21,12 +21,55 @@ async function api(url,m='GET',body=null,form=false){
  if(r.status===401){logout();throw new Error('Unauthorized');}
  const d=await r.json().catch(()=>({}));if(!r.ok)throw new Error(d.error||'Error');return d;
 }
-async function adminLogin(){
- const emailEl = $e('a-email'), passEl = $e('a-pass');
- if(!emailEl || !passEl) return;
- const email = emailEl.value.trim().toLowerCase();
- const password = passEl.value;
- if(!email || !password) return await alertErr('Missing', 'Enter email and password');
+async function adminLogin(e){
+ if(e && e.preventDefault) e.preventDefault();
+
+ // ─── Bulletproof field reading ───
+ const emailEl = document.getElementById('a-email');
+ const passEl = document.getElementById('a-pass');
+ if(!emailEl || !passEl){ return await alertErr('Error', 'Login form not found. Refresh page.'); }
+
+ // Trick 1: focus/blur forces browser autofill to commit to .value
+ emailEl.focus();
+ const emailRaw = emailEl.value || emailEl.getAttribute('value') || '';
+ emailEl.blur();
+ passEl.focus();
+ const passRaw = passEl.value || passEl.getAttribute('value') || '';
+ passEl.blur();
+
+ // Trick 2: FormData fallback (works with form + autofill)
+ let emailFd = '', passFd = '';
+ const form = document.getElementById('loginForm');
+ if(form){
+  try{
+   const fd = new FormData(form);
+   emailFd = String(fd.get('email') || '');
+   passFd = String(fd.get('password') || '');
+  }catch{}
+ }
+
+ // Pick whichever has content
+ const email = (emailRaw || emailFd || '').trim().toLowerCase();
+ const password = (passRaw || passFd || '');
+
+ // Debug log (visible in browser console F12)
+ console.log('[adminLogin] DEBUG:', {
+  emailRaw, emailFd, finalEmail: email,
+  passRawLen: (passRaw||'').length, passFdLen: (passFd||'').length,
+  finalPassLen: password.length
+ });
+
+ if(!email || !password){
+  return await alertErr('Missing',
+   'Email or password is empty.\n\n' +
+   'DEBUG: email="' + email + '" password length=' + password.length + '\n\n' +
+   'Please type both fields manually (do not rely on browser autofill).'
+  );
+ }
+
+ const submitBtn = document.querySelector('#loginForm button[type="submit"]');
+ if(submitBtn){ submitBtn.disabled = true; submitBtn.textContent = 'Signing in...'; }
+
  try{
   const r = await fetch('/api/admin/login', {
    method: 'POST',
@@ -34,19 +77,21 @@ async function adminLogin(){
    body: JSON.stringify({ email, password })
   });
   const d = await r.json().catch(() => ({}));
+  console.log('[adminLogin] Response:', r.status, d);
   if(r.ok && d.token){
    localStorage.setItem('adminToken', d.token);
    location.reload();
-  } else {
-   let msg = d.error || 'Invalid credentials';
-   if(r.status === 401 && msg === 'Invalid email or password'){
-    msg = 'Invalid email or password.\n\nDefault: admin@shop.com / admin123\n\nIf you set ADMIN_EMAIL & ADMIN_PASSWORD env vars on Render, make sure the service restarted after saving them.';
-   }
-   await alertErr('Login Failed', msg);
+   return;
   }
- } catch(e){
-  await alertErr('Connection Error', 'Cannot reach server. Check your internet.');
+  let msg = d.error || ('HTTP ' + r.status);
+  if(r.status === 401){
+   msg = 'Invalid email or password.\n\nTry: admin@shop.com / admin123\n\nIf you set ADMIN_EMAIL/ADMIN_PASSWORD env vars on Render, redeploy after saving them.';
+  }
+  await alertErr('Login Failed', msg);
+ }catch(err){
+  await alertErr('Connection Error', 'Cannot reach server: ' + (err.message || 'network error'));
  }
+ if(submitBtn){ submitBtn.disabled = false; submitBtn.textContent = 'Sign In'; }
 }
 const logout=()=>{localStorage.removeItem('adminToken');location.reload();};
 async function showDashboard(){
